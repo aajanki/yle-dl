@@ -89,10 +89,7 @@ class YleDlDownloader:
             logger.info('No streams found')
 
         overall_status = RD_SUCCESS
-        for i, clip_url in enumerate(playlist):
-            if i > 0 and io.delay > 0:
-                logger.info(f'Waiting {io.delay:g} seconds before the next download')
-                time.sleep(io.delay)
+        for clip_url in playlist:
             res = self.download_with_retry(
                 clip_url, base_url, extractor, filters, io, max_retry_count=3
             )
@@ -224,6 +221,10 @@ class YleDlDownloader:
 
                 latest_result = RD_FAILED
                 attempt += 1
+                if attempt <= max_retry_count:
+                    wait_seconds = attempt * 10
+                    logger.info(f'Waiting {wait_seconds} seconds before retrying')
+                    time.sleep(wait_seconds)
                 continue
 
             # Download completed

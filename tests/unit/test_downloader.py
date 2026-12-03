@@ -262,35 +262,6 @@ def test_download_success(simple):
     assert res == RD_SUCCESS
 
 
-@pytest.mark.parametrize('episode_count', [0, 1, 3])
-@pytest.mark.parametrize('delay', [0.0, 2.5])
-@pytest.mark.parametrize('download_status', [RD_SUCCESS, RD_FAILED])
-def test_delay_between_episode_downloads(
-    simple, monkeypatch, episode_count, delay, download_status
-):
-    playlist = {str(i): successful_clip() for i in range(episode_count)}
-    dl = downloader(playlist)
-    events = Mock()
-    events.download.return_value = download_status
-    monkeypatch.setattr(dl, 'download_with_retry', events.download)
-    monkeypatch.setattr('yledl.downloader.time.sleep', events.sleep)
-    io = dataclasses.replace(simple.io, delay=delay)
-
-    res = dl.download_clips('', io, simple.filters)
-
-    expected_calls = []
-    for i, clip_url in enumerate(playlist):
-        if i > 0 and delay > 0:
-            expected_calls.append(unittest.mock.call.sleep(delay))
-        expected_calls.append(
-            unittest.mock.call.download(
-                clip_url, '', unittest.mock.ANY, simple.filters, io, max_retry_count=3
-            )
-        )
-    assert events.mock_calls == expected_calls
-    assert res == (download_status if episode_count else RD_SUCCESS)
-
-
 def test_download_incomplete_metadata(simple):
     clip = incomplete_flavors_clip()
     dl = downloader({'a': clip})
@@ -560,7 +531,7 @@ def test_postprocessing_no_log_errors(simple):
     assert res == RD_SUCCESS
 
 
-def test_download_successful_after_retry(simple):
+def test_download_successful_after_retry(simple, monkeypatch):
     backend = backend_that_fails_n_times(2)
     flavors = [
         StreamFlavor(
@@ -568,14 +539,23 @@ def test_download_successful_after_retry(simple):
         )
     ]
     dl = downloader({'a': create_clip(flavors)})
+    sleep = Mock()
+    events = Mock()
+    events.attach_mock(backend.save_stream, 'download')
+    events.attach_mock(sleep, 'sleep')
+    monkeypatch.setattr('yledl.downloader.time.sleep', sleep)
 
     res = dl.download_clips('', simple.io, simple.filters)
 
     assert res == RD_SUCCESS
     assert backend.save_stream.call_count == 3
+    assert sleep.call_args_list == [unittest.mock.call(10), unittest.mock.call(20)]
+    assert [call[0] for call in events.mock_calls] == [
+        'download', 'sleep', 'download', 'sleep', 'download'
+    ]
 
 
-def test_download_fails_if_too_many_failures(simple):
+def test_download_fails_if_too_many_failures(simple, monkeypatch):
     backend = backend_that_fails_n_times(10)
     flavors = [
         StreamFlavor(
@@ -583,11 +563,49 @@ def test_download_fails_if_too_many_failures(simple):
         )
     ]
     dl = downloader({'a': create_clip(flavors)})
+    sleep = Mock()
+    monkeypatch.setattr('yledl.downloader.time.sleep', sleep)
 
     res = dl.download_clips('', simple.io, simple.filters)
 
     assert res == RD_FAILED
-    assert backend.save_stream.call_count >= 4
+    assert backend.save_stream.call_count == 4
+    assert sleep.call_args_list == [
+        unittest.mock.call(10),
+        unittest.mock.call(20),
+        unittest.mock.call(30),
+    ]
+
+
+def test_no_wait_when_retries_disabled(simple, monkeypatch):
+    clip = create_clip(
+        [StreamFlavor(media_type='video', streams=[backend_that_fails_n_times(1)])]
+    )
+    dl = downloader({'a': clip})
+    sleep = Mock()
+    monkeypatch.setattr('yledl.downloader.time.sleep', sleep)
+
+    res = dl.download_with_retry(
+        'a', '', MockExtractor({'a': clip}), simple.filters, simple.io, max_retry_count=0
+    )
+
+    assert res == RD_FAILED
+    sleep.assert_not_called()
+
+
+def test_retry_delay_restarts_for_each_episode(simple, monkeypatch):
+    first_backend = backend_that_fails_n_times(1)
+    second_backend = backend_that_fails_n_times(1)
+    first_clip = create_clip([StreamFlavor(media_type='video', streams=[first_backend])])
+    second_clip = create_clip([StreamFlavor(media_type='video', streams=[second_backend])])
+    dl = downloader({'a': first_clip, 'b': second_clip})
+    sleep = Mock()
+    monkeypatch.setattr('yledl.downloader.time.sleep', sleep)
+
+    res = dl.download_clips('', simple.io, simple.filters)
+
+    assert res == RD_SUCCESS
+    assert sleep.call_args_list == [unittest.mock.call(10), unittest.mock.call(10)]
 
 
 def test_pipe_does_not_retry(simple):
