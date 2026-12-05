@@ -18,6 +18,7 @@
 import logging
 import os
 import re
+import time
 from dataclasses import asdict, replace
 from typing import Iterable, Any, Optional, Literal, Iterator
 from .clip import Clip
@@ -220,6 +221,10 @@ class YleDlDownloader:
 
                 latest_result = RD_FAILED
                 attempt += 1
+                if attempt <= max_retry_count:
+                    wait_seconds = attempt * 10
+                    logger.info(f'Waiting {wait_seconds} seconds before retrying')
+                    time.sleep(wait_seconds)
                 continue
 
             # Download completed
